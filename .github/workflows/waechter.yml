@@ -1,0 +1,79 @@
+# Fokus-Wächter: prüft alle 10 Minuten von außen, ob die Fokus-Instanzen erreichbar sind.
+#
+# SICHERHEIT (das Repo ist öffentlich): Es gibt bewusst NUR die Auslöser "schedule" und
+# "workflow_dispatch". Kein push, kein pull_request, kein pull_request_target. So kann ein
+# fremder Pull Request oder Fork dieses Workflow nie mit den Secrets ausführen.
+# workflow_dispatch können nur Personen mit Schreibrecht auslösen.
+#
+# Zustand zwischen den Läufen: GitHub-Cache. Einträge verfallen nach 7 Tagen ohne Zugriff;
+# bei Verlust beginnt der Zustand neu (schlimmstenfalls eine doppelte Meldung).
+#
+# Am Leben halten: GitHub schaltet geplante Läufe in öffentlichen Repos nach 60 Tagen ohne
+# Repo-Aktivität ab. Ist der letzte Commit älter als 45 Tage, legt ein Schritt einen leeren
+# Commit an. Nur dafür braucht der Workflow "contents: write".
+name: Fokus-Wächter
+
+on:
+  schedule:
+    - cron: '3-59/10 * * * *'
+  workflow_dispatch:
+    inputs:
+      test:
+        description: 'Testmeldung per Telegram senden (ändert den Zustand nicht)'
+        type: choice
+        options: [nein, ausfall, wieder-da, zertifikat, alle]
+        default: nein
+
+permissions:
+  contents: write
+
+concurrency:
+  group: waechter
+  cancel-in-progress: false
+
+jobs:
+  pruefen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Zustand laden
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: zustand
+          key: waechter-zustand-${{ github.run_id }}
+          restore-keys: waechter-zustand-
+
+      - name: Prüfen
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TEST_ART: ${{ github.event.inputs.test }}
+        run: |
+          if [ -n "$TEST_ART" ] && [ "$TEST_ART" != "nein" ]; then
+            bash pruefen.sh --test "$TEST_ART"
+          else
+            bash pruefen.sh
+          fi
+
+      - name: Zustand speichern
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: zustand
+          key: waechter-zustand-${{ github.run_id }}
+
+      - name: Am Leben halten (letzter Commit älter als 45 Tage)
+        run: |
+          letzter=$(git log -1 --format=%ct)
+          alter_tage=$(( ($(date +%s) - letzter) / 86400 ))
+          echo "Letzter Commit vor ${alter_tage} Tagen"
+          if [ "$alter_tage" -gt 45 ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "Wächter am Leben halten"
+            git push
+          fi
